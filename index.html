@@ -39,7 +39,32 @@ body {
 }
 
 header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 16px;
+}
+
+.header-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.brand-link {
+  flex: 0 0 auto;
+  line-height: 0;
+  pointer-events: auto;
+}
+
+.brand-logo {
+  height: 28px;
+  width: auto;
+  display: block;
+}
+
+@media (max-width: 600px) {
+  .brand-logo { height: 22px; }
 }
 
 header h1 {
@@ -190,7 +215,18 @@ html:not([data-viewer]) #screen-error { display: flex; }
 <body>
   <script>
   (function () {
-    var q = new URLSearchParams(window.location.search).get("model");
+    var params = new URLSearchParams(window.location.search);
+    var modelId = params.get("m");
+    if (modelId !== null) {
+      var id = String(modelId).trim();
+      document.documentElement.setAttribute(
+        "data-viewer",
+        /^[A-Za-z0-9]{10}$/.test(id) ? "loading" : "error"
+      );
+      return;
+    }
+    // LEGACY: ?model=<name> 은 models/<name>.stl 을 읽는다. 나중에 제거할 예정.
+    var q = params.get("model");
     document.documentElement.setAttribute("data-viewer", (q && String(q).trim()) ? "loading" : "error");
   })();
   </script>
@@ -203,14 +239,19 @@ html:not([data-viewer]) #screen-error { display: flex; }
   <div id="screen-error" class="boot-screen">
     <div class="boot-inner">
       <h1>모델을 찾을 수 없습니다</h1>
-      <p class="boot-muted">주소에 <code>?model=파일이름</code>(확장자 제외)이 있어야 하며, 저장소 <code>models/</code> 폴더의 STL과 이름이 같아야 합니다. GitHub Pages 배포 직후에는 반영까지 수 초 걸릴 수 있습니다.</p>
+      <p class="boot-muted">링크가 올바르지 않거나, 모델을 불러오지 못했습니다.</p>
     </div>
   </div>
   <div id="app-main">
   <div class="wrap">
     <header>
-      <h1>3D 미리보기</h1>
-      <p>드래그로 회전 · 휠로 줌 · 한 손가락 드래그 / 두 손가락으로 확대(모바일)</p>
+      <div class="header-text">
+        <h1>3D 미리보기</h1>
+        <p>드래그로 회전 · 휠로 줌 · 한 손가락 드래그 / 두 손가락으로 확대(모바일)</p>
+      </div>
+      <a class="brand-link" href="https://www.eoulrimstudio.com" target="_blank" rel="noopener noreferrer" aria-label="어울림 홈페이지">
+        <img class="brand-logo" src="assets/eoulrim-logo.png" alt="EOUL,RIM" />
+      </a>
     </header>
 
     <div class="viewer-top">
@@ -236,6 +277,7 @@ html:not([data-viewer]) #screen-error { display: flex; }
     import * as THREE from "three";
     import { STLLoader } from "three/addons/loaders/STLLoader.js";
 
+    // LEGACY: ?model=<name> 은 models/<name>.stl 을 읽는다. 나중에 제거할 예정.
     function sanitizeModelParam(raw) {
       if (!raw || typeof raw !== "string") return "";
       const base = raw.trim().replace(/\.stl$/i, "");
@@ -397,6 +439,9 @@ html:not([data-viewer]) #screen-error { display: flex; }
       slot.renderer.setSize(w, h);
       slot.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
       host.appendChild(slot.renderer.domElement);
+      slot.renderer.domElement.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+      });
 
       slot.hemiLight = new THREE.HemisphereLight(0xffffff, 0xdde4f0, 0.25);
       slot.scene.add(slot.hemiLight);
@@ -515,8 +560,56 @@ html:not([data-viewer]) #screen-error { display: flex; }
       updateActivePreset(colorPickerEl.value);
     });
 
+    const MODEL_ID_PATTERN = /^[A-Za-z0-9]{10}$/;
+
+    function readModelTitle(res) {
+      const raw = res.headers.get("X-Model-Name");
+      if (!raw) return "";
+      try {
+        return decodeURIComponent(raw).trim();
+      } catch (err) {
+        return String(raw).trim();
+      }
+    }
+
+    function applyModelTitle(name) {
+      if (!name) return;
+      const heading = document.querySelector("#app-main header h1");
+      if (heading) heading.textContent = name;
+      document.title = name;
+    }
+
     async function initViewerFromQuery() {
       const params = new URLSearchParams(window.location.search);
+      const modelIdRaw = params.get("m");
+
+      if (modelIdRaw !== null) {
+        const modelId = String(modelIdRaw).trim();
+        if (!MODEL_ID_PATTERN.test(modelId)) {
+          document.documentElement.setAttribute("data-viewer", "error");
+          return;
+        }
+        try {
+          const res = await fetch(
+            "https://eoulrimstudio-upload.eoulrimstudio.workers.dev/stl/" + modelId,
+            { cache: "no-store" }
+          );
+          if (!res.ok) throw new Error("load failed");
+          const buf = await res.arrayBuffer();
+          if (!buf || buf.byteLength === 0) throw new Error("empty body");
+          const title = readModelTitle(res);
+          applyModelTitle(title);
+          document.documentElement.setAttribute("data-viewer", "app");
+          const slot = createViewerSlot();
+          await loadSTLIntoSlotFromArrayBuffer(slot, buf, "model.stl");
+        } catch (e) {
+          console.error(e);
+          document.documentElement.setAttribute("data-viewer", "error");
+        }
+        return;
+      }
+
+      // LEGACY: ?model=<name> 은 models/<name>.stl 을 읽는다. 나중에 제거할 예정.
       const modelName = params.get("model");
       if (!modelName || !String(modelName).trim()) return;
 
@@ -527,9 +620,10 @@ html:not([data-viewer]) #screen-error { display: flex; }
       }
 
       try {
+        // LEGACY: ?model=<name> 은 models/<name>.stl 을 읽는다. 나중에 제거할 예정.
         const stlUrl = new URL(`models/${slug}.stl`, window.location.href).href;
         const res = await fetch(stlUrl, { cache: "no-store" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error("load failed");
         const buf = await res.arrayBuffer();
         if (!buf || buf.byteLength === 0) throw new Error("empty body");
 
