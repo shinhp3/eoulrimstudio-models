@@ -440,18 +440,20 @@ async function handleGetStl(id, env) {
       },
     });
     if (!res.ok) return stlMiss();
-    const bytes = await res.arrayBuffer();
-    if (!bytes || bytes.byteLength === 0) return stlMiss();
 
-    return new Response(bytes, {
+    const headers = {
+      "Content-Type": "application/octet-stream",
+      "X-Model-Name": encodeURIComponent(item.name),
+      "Cache-Control": "private, max-age=300",
+      "Access-Control-Allow-Origin": STL_VIEWER_ORIGIN,
+      "Access-Control-Expose-Headers": "X-Model-Name",
+    };
+    const contentLength = res.headers.get("Content-Length");
+    if (contentLength) headers["Content-Length"] = contentLength;
+
+    return new Response(res.body, {
       status: 200,
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-Model-Name": encodeURIComponent(item.name),
-        "Cache-Control": "private, max-age=300",
-        "Access-Control-Allow-Origin": STL_VIEWER_ORIGIN,
-        "Access-Control-Expose-Headers": "X-Model-Name",
-      },
+      headers,
     });
   } catch {
     return stlMiss();
@@ -607,6 +609,7 @@ async function gitCommitDeleteFiles(token, username, repo, relPaths, message) {
   const treeItems = relPaths.map((relPath) => ({
     path: relPath,
     mode: "100644",
+    type: "blob",
     sha: null,
   }));
 
