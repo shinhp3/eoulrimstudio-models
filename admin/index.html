@@ -896,6 +896,22 @@ table.remote-table {
     </div>
   </div>
 
+  <div id="password-modal" class="overwrite-modal" aria-hidden="true">
+    <div class="overwrite-modal__backdrop" id="password-modal-backdrop"></div>
+    <form id="password-form" class="overwrite-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
+      <h3 id="password-modal-title" class="overwrite-modal__title">관리자 비밀번호</h3>
+      <p class="overwrite-modal__lead">업로드와 목록 조회에 필요합니다.</p>
+      <div class="overwrite-modal__body">
+        <input id="password-input" type="password" autocomplete="current-password" style="width:100%;font:inherit;font-size:1rem;padding:12px 14px;border:1px solid var(--border);border-radius:10px;" />
+        <p id="password-error" class="msg" style="color:var(--danger);min-height:1.2em;"></p>
+      </div>
+      <div class="overwrite-modal__actions">
+        <button type="button" class="btn" id="password-cancel">취소</button>
+        <button type="submit" class="btn btn-primary">확인</button>
+      </div>
+    </form>
+  </div>
+
   <div class="wrap">
     <h1>STL 업로드 · 관리자용</h1>
 
@@ -949,14 +965,14 @@ table.remote-table {
 
     <div class="remote-panel">
       <div class="head">
-        <h2>저장소의 models/ 파일</h2>
+        <h2>업로드된 모델</h2>
         <span id="remote-meta" class="fmeta"></span>
       </div>
       <div class="table-wrap">
         <table class="remote-table">
           <thead>
             <tr>
-              <th>파일</th>
+              <th>이름</th>
               <th>업로드 시각</th>
               <th>뷰어 링크</th>
               <th>작업</th>
@@ -968,8 +984,7 @@ table.remote-table {
         </table>
       </div>
       <p style="padding:12px 16px;font-size:0.82rem;color:var(--muted);margin:0;border-top:1px solid var(--border)">
-        <a id="link-repo-root" href="#">GitHub에서 models 폴더 열기</a>
-        · 업로드 시각은 저장소의 <code style="font-size:0.85em">models/meta.json</code>에 기록됩니다.
+        링크는 고객에게 전달하는 뷰어 주소입니다.
       </p>
     </div>
   </div>
@@ -1012,9 +1027,7 @@ table.remote-table {
       return PUBLIC_VIEWER_BASE + "/?model=" + encodeURIComponent(base);
     }
 
-    const ghRepo = readMeta("github-repo", "shinhp3/eoulrimstudio-models");
-    document.getElementById("link-repo-root").href =
-      "https://github.com/" + ghRepo.trim() + "/tree/HEAD/models";
+    const ADMIN_PW_KEY = "eoulrim_admin_pw";
 
     /** @type {{ file: File, slug: string }[]} */
     let pendingFiles = [];
@@ -1065,11 +1078,104 @@ table.remote-table {
     }
 
     function normalizeUploadName(name) {
-      const lower = String(name).toLowerCase();
-      if (!lower.endsWith(".stl")) return null;
-      const base = name.slice(0, -4);
-      if (!/^[a-zA-Z0-9._-]+$/.test(base)) return null;
-      return base + ".stl";
+      const trimmed = String(name || "").trim();
+      if (!trimmed.toLowerCase().endsWith(".stl")) return null;
+      if (trimmed.length <= 4) return null;
+      return trimmed;
+    }
+
+    function readAdminPassword() {
+      try {
+        return localStorage.getItem(ADMIN_PW_KEY) || "";
+      } catch {
+        return "";
+      }
+    }
+
+    function writeAdminPassword(password) {
+      localStorage.setItem(ADMIN_PW_KEY, password);
+    }
+
+    function clearAdminPassword() {
+      localStorage.removeItem(ADMIN_PW_KEY);
+    }
+
+    function askAdminPassword() {
+      return new Promise((resolve) => {
+        const root = document.getElementById("password-modal");
+        const form = document.getElementById("password-form");
+        const input = document.getElementById("password-input");
+        const err = document.getElementById("password-error");
+        const cancel = document.getElementById("password-cancel");
+        const backdrop = document.getElementById("password-modal-backdrop");
+        input.value = "";
+        err.textContent = "";
+        root.classList.add("overwrite-modal--open");
+        root.setAttribute("aria-hidden", "false");
+
+        let settled = false;
+        function finish(value) {
+          if (settled) return;
+          settled = true;
+          root.classList.remove("overwrite-modal--open");
+          root.setAttribute("aria-hidden", "true");
+          form.removeEventListener("submit", onSubmit);
+          cancel.removeEventListener("click", onCancel);
+          backdrop.removeEventListener("click", onCancel);
+          resolve(value);
+        }
+        function onSubmit(e) {
+          e.preventDefault();
+          const value = input.value;
+          if (!value) {
+            err.textContent = "비밀번호를 입력하세요.";
+            return;
+          }
+          finish(value);
+        }
+        function onCancel() {
+          finish("");
+        }
+        form.addEventListener("submit", onSubmit);
+        cancel.addEventListener("click", onCancel);
+        backdrop.addEventListener("click", onCancel);
+        queueMicrotask(() => input.focus());
+      });
+    }
+
+    async function verifyAdminPassword(password) {
+      const res = await fetch(workerEndpoint("/auth/verify"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      return !!(data && data.ok);
+    }
+
+    async function ensureAdminPassword() {
+      const existing = readAdminPassword();
+      if (existing) return existing;
+      const password = await askAdminPassword();
+      if (!password) throw new Error("비밀번호가 필요합니다.");
+      const ok = await verifyAdminPassword(password);
+      if (!ok) throw new Error("비밀번호가 올바르지 않습니다.");
+      writeAdminPassword(password);
+      return password;
+    }
+
+    async function authFetch(path, options, retried) {
+      const password = await ensureAdminPassword();
+      const headers = Object.assign({}, options.headers || {}, {
+        "X-Admin-Password": password,
+      });
+      if (options.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const res = await fetch(workerEndpoint(path), Object.assign({}, options, { headers }));
+      if (res.status === 401) {
+        clearAdminPassword();
+        if (!retried) return authFetch(path, options, true);
+      }
+      return res;
     }
 
     /** Worker와 동일: 저장 파일명(베이스) 규칙 */
@@ -1315,7 +1421,7 @@ table.remote-table {
         targetEl.innerHTML = "";
         const label = document.createTextNode("대상: ");
         const code = document.createElement("code");
-        code.textContent = "models/" + filename;
+        code.textContent = filename;
         targetEl.appendChild(label);
         targetEl.appendChild(code);
 
@@ -1592,23 +1698,17 @@ table.remote-table {
     }
 
     async function uploadStlFile(item) {
-      const safeName = slugToStlFilename(item.slug);
-      if (!safeName) {
-        throw new Error(
-          "저장 이름이 올바르지 않습니다. 영문·숫자·._- 만 사용하고 확장자는 생략해도 됩니다: " +
-            item.slug
-        );
-      }
-      if (!normalizeUploadName(item.file.name)) {
-        throw new Error("원본은 .stl 이고 파일명 규칙을 만족해야 합니다: " + item.file.name);
+      const filename = normalizeUploadName(item.file.name);
+      if (!filename) {
+        throw new Error("STL 파일(.stl)만 업로드할 수 있습니다: " + item.file.name);
       }
       const buf = await item.file.arrayBuffer();
       const content = arrayBufferToBase64(buf);
 
-      const res = await fetch(workerEndpoint("/upload"), {
+      const res = await authFetch("/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: safeName, content }),
+        body: JSON.stringify({ filename, content }),
       });
 
       let data;
@@ -1621,16 +1721,11 @@ table.remote-table {
       if (!res.ok || data.success === false) {
         throw new Error(data.error || "업로드 실패 (HTTP " + res.status + ")");
       }
-      const url =
-        data.url ||
-        publicViewerUrlForFilename(data.filename || safeName);
+      if (!data.url) throw new Error("업로드 응답에 뷰어 주소가 없습니다.");
       return {
-        url,
-        filename: data.filename || safeName,
-        metaWarning:
-          typeof data.metaWarning === "string" && data.metaWarning.trim()
-            ? data.metaWarning.trim()
-            : null,
+        url: data.url,
+        name: data.name || filename,
+        id: data.id || "",
       };
     }
 
@@ -1688,32 +1783,17 @@ table.remote-table {
       clearError();
       if (!itemsToUpload.length) return;
 
-      const resolvedNames = [];
       for (const item of itemsToUpload) {
-        const fn = slugToStlFilename(item.slug);
-        if (!fn) {
-          const v = getSlugValidationIssue(item.slug);
-          showError(v.ok ? "저장 이름을 확인해 주세요." : v.message);
+        if (!normalizeUploadName(item.file.name)) {
+          showError("STL 파일(.stl)만 업로드할 수 있습니다: " + item.file.name);
           return;
         }
-        resolvedNames.push(fn);
-      }
-      if (new Set(resolvedNames).size !== resolvedNames.length) {
-        showError("한 번에 올리는 항목에 같은 저장 이름이 둘 이상 있습니다.");
-        return;
       }
 
       const okUpload = await showUploadConfirmModal();
       if (!okUpload) return;
 
-      const warns = collectOverwriteWarnings(itemsToUpload);
-      if (warns.length > 0) {
-        const ok = await showOverwriteModal(warns);
-        if (!ok) return;
-      }
-
       let lastUrl = "";
-      const metaWarnings = [];
       try {
         for (let i = 0; i < itemsToUpload.length; i++) {
           setLoading(
@@ -1722,20 +1802,12 @@ table.remote-table {
           );
           const out = await uploadStlFile(itemsToUpload[i]);
           lastUrl = out.url;
-          if (out.metaWarning) metaWarnings.push(out.metaWarning);
         }
         showResult(lastUrl);
-        if (metaWarnings.length) {
-          showError(
-            "STL은 업로드되었으나 업로드 시각 저장(meta.json)에 실패했습니다: " +
-              [...new Set(metaWarnings)].join(" · ")
-          );
-        }
         const uploadedSet = new Set(itemsToUpload);
         pendingFiles = pendingFiles.filter((x) => !uploadedSet.has(x));
         renderPending();
         await refreshRemoteList();
-        waitForModelsOnPages(resolvedNames).catch((e) => console.error(e));
       } catch (e) {
         console.error(e);
         showError(e.message || String(e));
@@ -1782,93 +1854,23 @@ table.remote-table {
           loadPreviewFromFirstPending().catch(() => {});
         });
 
-        titles.appendChild(title);
-        titles.appendChild(meta);
-        head.appendChild(titles);
-        head.appendChild(rm);
-
-        const slugRow = document.createElement("div");
-        slugRow.className = "slug-field";
-
-        const lab = document.createElement("label");
-        const inpId = "pending-slug-" + idx;
-        lab.htmlFor = inpId;
-        lab.textContent = "저장 파일명 (링크에 쓰이는 이름)";
-        const slugCaption = document.createElement("p");
-        slugCaption.className = "slug-rule-caption";
-        slugCaption.textContent =
-          "허용: 영문·숫자·._- 만 (공백·한글·기타 특수기호 불가). 확장자 .stl 은 적어도 되고 안 적어도 됩니다.";
-
-        const inpRow = document.createElement("div");
-        inpRow.className = "slug-input-row";
-
-        const slugShell = document.createElement("div");
-        slugShell.className = "slug-input-shell";
-
-        const inp = document.createElement("input");
-        inp.id = inpId;
-        inp.type = "text";
-        inp.className = "slug-input";
-        inp.autocomplete = "off";
-        inp.spellcheck = false;
-        inp.value = item.slug;
-        inp.placeholder = "예: my_product_v2";
-
-        const btnRowUp = document.createElement("button");
-        btnRowUp.type = "button";
-        btnRowUp.className = "btn btn-primary btn-upload-row";
-        btnRowUp.textContent = "업로드";
-        const fnResolved = slugToStlFilename(item.slug);
-        btnRowUp.disabled = !fnResolved;
-        btnRowUp.title = fnResolved
-          ? "이 STL만 업로드합니다 (덮어쓰기 가능 시 확인)"
-          : "저장 이름 규칙을 만족해야 업로드할 수 있습니다.";
-        btnRowUp.addEventListener("click", () => {
+        const uploadBtn = document.createElement("button");
+        uploadBtn.type = "button";
+        uploadBtn.className = "btn btn-primary btn-mini";
+        uploadBtn.textContent = "업로드";
+        uploadBtn.addEventListener("click", () => {
           uploadPendingSubset([item]).catch((e) => console.error(e));
         });
 
-        const slugInvalid = document.createElement("div");
-        slugInvalid.className = "slug-invalid-msg";
-
-        const dupInfo = document.createElement("div");
-        dupInfo.className = "slug-dup-info";
-        dupInfo.setAttribute("role", "status");
-
-        const hint = document.createElement("div");
-        hint.className = "slug-hint";
-        function syncSlugHint() {
-          const fn = slugToStlFilename(inp.value);
-          const rawBase = String(inp.value || "").trim().replace(/\.stl$/i, "");
-          hint.textContent =
-            "→ GitHub: models/" + (fn || "(유효한 이름 필요).stl") + " · 뷰어: ?model=" + (fn ? rawBase : "…");
-        }
-        syncSlugHint();
-
-        inp.addEventListener("input", () => {
-          item.slug = inp.value;
-          syncSlugHint();
-          refreshPendingSlugRowUi();
-        });
-        inp.addEventListener("change", () => {
-          loadPreviewFromFirstPending().catch(() => {});
-        });
-
-        slugShell.appendChild(inp);
-        slugShell.appendChild(btnRowUp);
-        inpRow.appendChild(slugShell);
-
-        slugRow.appendChild(lab);
-        slugRow.appendChild(slugCaption);
-        slugRow.appendChild(inpRow);
-        slugRow.appendChild(slugInvalid);
-        slugRow.appendChild(hint);
-        slugRow.appendChild(dupInfo);
+        titles.appendChild(title);
+        titles.appendChild(meta);
+        head.appendChild(titles);
+        head.appendChild(uploadBtn);
+        head.appendChild(rm);
 
         li.appendChild(head);
-        li.appendChild(slugRow);
         pendingList.appendChild(li);
       });
-      refreshPendingSlugRowUi();
       loadPreviewFromFirstPending().catch((e) => console.error(e));
     }
 
@@ -1992,15 +1994,11 @@ table.remote-table {
       const names = new Set(pendingFiles.map((x) => x.file.name));
       for (const f of incoming) {
         if (names.has(f.name)) continue;
-        const normalized = normalizeUploadName(f.name);
-        if (!normalized) {
-          showError(
-            "원본 파일명 규칙에 맞지 않습니다(영문·숫자·._- 만): " + f.name + " — 다른 이름으로 저장한 뒤 다시 추가하세요."
-          );
+        if (!normalizeUploadName(f.name)) {
+          showError("STL 파일(.stl)만 추가할 수 있습니다: " + f.name);
           continue;
         }
-        const slug = normalized.slice(0, -4);
-        pendingFiles.push({ file: f, slug });
+        pendingFiles.push({ file: f, slug: "" });
         names.add(f.name);
       }
       renderPending();
@@ -2078,14 +2076,14 @@ table.remote-table {
       }
     });
 
-    async function deleteRemoteFile(filename) {
-      const ok = await showDeleteConfirmModal(filename);
+    async function deleteRemoteFile(id, displayName) {
+      const ok = await showDeleteConfirmModal(displayName || id);
       if (!ok) return;
       try {
-        const res = await fetch(workerEndpoint("/delete"), {
+        const res = await authFetch("/delete", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ filename }),
+          body: JSON.stringify({ id }),
         });
         let data;
         try {
@@ -2108,7 +2106,7 @@ table.remote-table {
         '<tr class="empty-row"><td colspan="4">불러오는 중…</td></tr>';
       try {
         clearError();
-        const res = await fetch(workerEndpoint("/list"), {
+        const res = await authFetch("/list", {
           method: "GET",
         });
         let data;
@@ -2130,25 +2128,22 @@ table.remote-table {
         }
 
         const files = Array.isArray(data.files) ? data.files : [];
-        remoteStlFilenames = new Set(
-          files.map((f) => f.filename).filter(Boolean)
-        );
+        remoteStlFilenames = new Set();
         remoteMeta.textContent = files.length + "개";
         if (files.length === 0) {
-          remoteStlFilenames = new Set();
           remoteTbody.innerHTML =
-            '<tr class="empty-row"><td colspan="4">models/ 에 STL이 없습니다.</td></tr>';
+            '<tr class="empty-row"><td colspan="4">업로드된 모델이 없습니다.</td></tr>';
           return;
         }
 
         remoteTbody.innerHTML = "";
         for (const item of files) {
-          const name = item.filename || "";
-          const url =
-            item.url || publicViewerUrlForFilename(name);
+          const name = item.name || "";
+          const url = item.url || "";
+          const id = item.id || "";
           const tr = document.createElement("tr");
           const tdName = document.createElement("td");
-          tdName.dataset.label = "파일";
+          tdName.dataset.label = "이름";
           tdName.textContent = name;
           const tdWhen = document.createElement("td");
           tdWhen.dataset.label = "업로드 시각";
@@ -2156,12 +2151,14 @@ table.remote-table {
           tdWhen.textContent = formatUploadedAt(item.uploadedAt);
           const tdLink = document.createElement("td");
           tdLink.dataset.label = "뷰어 링크";
-          const a = document.createElement("a");
-          a.href = url;
-          a.target = "_blank";
-          a.rel = "noopener";
-          a.textContent = url;
-          tdLink.appendChild(a);
+          if (url) {
+            const a = document.createElement("a");
+            a.href = url;
+            a.target = "_blank";
+            a.rel = "noopener";
+            a.textContent = url;
+            tdLink.appendChild(a);
+          }
           const tdAct = document.createElement("td");
           tdAct.dataset.label = "작업";
           tdAct.className = "remote-cell-actions";
@@ -2184,7 +2181,8 @@ table.remote-table {
           delBtn.setAttribute("aria-label", "파일 삭제");
           delBtn.title = "삭제";
           delBtn.innerHTML = iconTrash;
-          delBtn.addEventListener("click", () => deleteRemoteFile(name));
+          delBtn.disabled = !id;
+          delBtn.addEventListener("click", () => deleteRemoteFile(id, name));
           actionsRow.appendChild(copyBtn);
           actionsRow.appendChild(delBtn);
           tdAct.appendChild(actionsRow);
